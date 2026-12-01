@@ -57,8 +57,13 @@ def main():
             elif time.monotonic()-last_idle > 60:
                 LOG.info('GOLD MARKET CLOSED/UNAVAILABLE: waiting for an open KXGOLD15M market')
                 last_idle=time.monotonic()
+        except Exception as exc:
+            health.record('error',stage=stage,category=type(exc).__name__)
+            LOG.warning('GOLD DISCOVERY/FORECAST FAILED type=%s',type(exc).__name__)
+        try:
             if time.monotonic()-last_settle > 120:
                 stage='settlement'
+                last_settle=time.monotonic()
                 states=settle_pending(config,now)
                 health.record('settlement',checked=len(states),resolved=sum(v is not None for v in states.values()))
                 stage='processing'
