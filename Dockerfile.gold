@@ -2,5 +2,6 @@ FROM python:3.11-slim
 WORKDIR /bot
 COPY requirements_gold.txt ./
 RUN pip install --no-cache-dir "requests>=2.31,<3"
-COPY gold_core.py gold_worker.py ./
+COPY gold_core.py gold_worker.py gold_runtime_health.py ./
+RUN python -c "import gold_worker; import gold_runtime_health"
 CMD ["python", "gold_worker.py"]
