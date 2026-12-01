@@ -19,7 +19,7 @@ class Health:
                 raise ValueError("Invalid Gold health database destination")
         self.lock=Lock()
         self.queue=Queue(maxsize=1)
-        self.last=0
+        self.last=float('-inf')
         self.started=utc_now()
         self.data=dict(discovery_state="unknown",last_discovery_at=None,last_open_market_at=None,
             last_quote_at=None,last_prediction_request_at=None,last_settlement_cycle_at=None,
