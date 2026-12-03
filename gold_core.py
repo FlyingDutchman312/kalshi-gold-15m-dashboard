@@ -4,6 +4,8 @@ import time
 from datetime import datetime, timezone
 from urllib.parse import quote
 import requests
+from threading import Lock
+from email.utils import parsedate_to_datetime
 
 SERIES = 'KXGOLD15M'
 API = 'https://external-api.kalshi.com/trade-api/v2'
@@ -23,9 +25,56 @@ def number(x):
         return None
 
 
+class ProviderCooldown(RuntimeError):
+    pass
+
+class PublicReadGate:
+    """Worker-local Kalshi cooldown; no cross-service coordination claimed."""
+    def __init__(self, clock=time.monotonic):
+        self.clock=clock
+        self.until=0
+        self.strikes=0
+        self.rate_limited=0
+        self.deferred=0
+        self.lock=Lock()
+    def before(self):
+        with self.lock:
+            if self.clock()<self.until:
+                self.deferred+=1
+                raise ProviderCooldown("Kalshi cooldown")
+    def response(self, response):
+        with self.lock:
+            if response.status_code==429:
+                self.rate_limited+=1
+                self.strikes+=1
+                delay=min(120, 10*2**min(4,self.strikes-1))
+                raw=response.headers.get("Retry-After","")
+                try:
+                    delay=max(delay,float(raw))
+                except (TypeError,ValueError):
+                    try: delay=max(delay,(parsedate_to_datetime(raw)-datetime.now(timezone.utc)).total_seconds())
+                    except (TypeError,ValueError,OverflowError): pass
+                self.until=max(self.until,self.clock()+delay)
+            elif 200<=response.status_code<300:
+                self.strikes=0
+    def diagnostics(self):
+        with self.lock:
+            return dict(rate_limited=self.rate_limited,deferred=self.deferred,cooldown_remaining_seconds=max(0,round(self.until-self.clock(),1)))
+
+GATE=PublicReadGate()
+
+def error_category(exc):
+    if isinstance(exc,ProviderCooldown): return "provider_cooldown"
+    if isinstance(exc,requests.Timeout): return "timeout"
+    if isinstance(exc,requests.HTTPError) and exc.response is not None: return "http_"+str(exc.response.status_code)
+    if isinstance(exc,requests.ConnectionError): return "connection_error"
+    return type(exc).__name__
+
 def get_json(path, params=None, session=None):
     client = session or requests
+    GATE.before()
     response = client.get(API + path, params=params, timeout=15)
+    GATE.response(response)
     response.raise_for_status()
     data = response.json()
     if not isinstance(data, dict): raise ValueError('Kalshi response was not a JSON object')
@@ -116,9 +165,16 @@ def supa(method, table, config, params=None, data=None):
     url,key=config
     if not url or not key: raise RuntimeError('SUPABASE_URL and SUPABASE_SECRET_KEY required')
     pref='resolution=ignore-duplicates,return=minimal' if method=='POST' else None
-    resp=requests.request(method, f'{url}/rest/v1/{table}', params=params, headers=headers(key,pref), json=data, timeout=20)
-    resp.raise_for_status()
-    return resp.json() if resp.content else []
+    # GET only: a single bounded retry. Do not replay ambiguous POST/PATCH writes.
+    for attempt in range(2 if method=='GET' else 1):
+        try:
+            resp=requests.request(method, f'{url}/rest/v1/{table}', params=params, headers=headers(key,pref), json=data, timeout=20)
+            resp.raise_for_status()
+            return resp.json() if resp.content else []
+        except (requests.Timeout,requests.ConnectionError,requests.HTTPError) as exc:
+            transient=isinstance(exc,(requests.Timeout,requests.ConnectionError)) or (exc.response is not None and exc.response.status_code in (502,503,504))
+            if method!='GET' or attempt or not transient: raise
+            time.sleep(.25)
 
 
 def save_prediction(m, minute, estimate_data, config, now=None):
@@ -142,18 +198,26 @@ def pending(config, limit=120):
     return supa('GET','gold_forward_signals',config,{'select':'market_ticker,close_ts','yes_won':'is.null','order':'close_ts.asc','limit':str(limit)})
 
 
-def settle_pending(config, now=None):
+def settle_pending(config, now=None, on_error=None):
     now=now or datetime.now(timezone.utc)
     found={}
+    attempted=set()
     for row in pending(config):
         ticker=row['market_ticker']
-        if ticker in found: continue
+        if ticker in attempted: continue
         if int(row['close_ts']) > now.timestamp()-120: continue
-        result=settled_result(ticker)
-        found[ticker]=result
-        if result is not None:
-            # Update only currently-null predictions, maintaining original probabilities.
-            supa('PATCH','gold_forward_signals',config,
-                 {'market_ticker':'eq.'+ticker,'yes_won':'is.null'},
-                 {'yes_won':result,'settled_at':now.isoformat()})
+        if len(attempted)>=12: break
+        attempted.add(ticker)
+        try:
+            result=settled_result(ticker)
+            if result is not None:
+                # Count resolution only after successful conditional update request.
+                supa('PATCH','gold_forward_signals',config,
+                     {'market_ticker':'eq.'+ticker,'yes_won':'is.null'},
+                     {'yes_won':result,'settled_at':datetime.now(timezone.utc).isoformat()})
+            found[ticker]=result
+        except Exception as exc:
+            if on_error is None: raise
+            on_error(exc)
+            if isinstance(exc,ProviderCooldown) or error_category(exc) in ("http_429","http_401","http_403","timeout","connection_error","http_502","http_503","http_504"): break
     return found
