@@ -1,5 +1,6 @@
 """Separate 24/7 Gold OBSERVATION worker; zero trading capability."""
 from gold_runtime_health import Health
+from gold_provider_runtime import start_collection
 import logging
 import time
 from collections import deque
@@ -15,6 +16,7 @@ def main():
     config=store_config()
     if not all(config): raise RuntimeError('Supabase variables missing. Gold worker refused to start.')
     health=Health(config)
+    start_collection(config)
     history={}
     attempted=set()
     previous_ticker=None
