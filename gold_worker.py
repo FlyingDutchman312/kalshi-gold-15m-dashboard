@@ -5,7 +5,7 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from gold_core import (CHECKPOINTS, discover, estimate, minute_of_market, bid_ask,
-                       store_config, save_prediction, settle_pending)
+                       store_config, save_prediction, settle_pending, error_category, GATE)
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 LOG=logging.getLogger('gold-worker')
@@ -28,6 +28,7 @@ def main():
             market=discover(now)
             health.record('discovery',market=bool(market))
             stage='processing'
+            now=datetime.now(timezone.utc)
             if market:
                 ticker=market['ticker']
                 if ticker!=previous_ticker:
@@ -46,26 +47,34 @@ def main():
                         est=estimate(market,prev)
                         if est:
                             stage='prediction'
-                            row=save_prediction(market,minute,est,config,now)
-                            health.record('prediction')
+                            observed=datetime.now(timezone.utc)
+                            if minute_of_market(market,observed)==minute:
+                                row=save_prediction(market,minute,est,config,observed)
+                                health.record('prediction')
+                                attempted.add((ticker,minute))
+                                LOG.info('GOLD FORECAST SAVED ticker=%s minute=%s direction=%s p_yes=%.4f',
+                                         ticker,minute,row['direction'],row['p_yes'])
                             stage='processing'
-                            attempted.add((ticker,minute))
-                            LOG.info('GOLD FORECAST SAVED ticker=%s minute=%s direction=%s p_yes=%.4f',
-                                     ticker,minute,row['direction'],row['p_yes'])
                 elif minute in CHECKPOINTS and (ticker,minute) not in attempted:
                     LOG.warning('GOLD CHECKPOINT WAITING: invalid/missing YES bid and ask ticker=%s minute=%s',ticker,minute)
             elif time.monotonic()-last_idle > 60:
                 LOG.info('GOLD MARKET CLOSED/UNAVAILABLE: waiting for an open KXGOLD15M market')
                 last_idle=time.monotonic()
         except Exception as exc:
-            health.record('error',stage=stage,category=type(exc).__name__)
-            LOG.warning('GOLD DISCOVERY/FORECAST FAILED type=%s',type(exc).__name__)
+            health.record('error',stage=stage,category=error_category(exc))
+            LOG.warning('GOLD DISCOVERY/FORECAST FAILED type=%s',error_category(exc))
         try:
             if time.monotonic()-last_settle > 120:
                 stage='settlement'
                 last_settle=time.monotonic()
-                states=settle_pending(config,now)
-                health.record('settlement',checked=len(states),resolved=sum(v is not None for v in states.values()))
+                settlement_failures=[]
+                def on_settlement_error(exc):
+                    category=error_category(exc)
+                    settlement_failures.append(category)
+                    health.record('error',stage='settlement',category=category)
+                    LOG.warning('GOLD SETTLEMENT FAILED category=%s',category)
+                states=settle_pending(config,datetime.now(timezone.utc),on_error=on_settlement_error)
+                health.record('settlement',checked=len(states),resolved=sum(v is not None for v in states.values()),partial=bool(settlement_failures))
                 stage='processing'
                 if states: LOG.info('GOLD SETTLEMENT CHECK: checked=%s resolved=%s',len(states),sum(v is not None for v in states.values()))
                 last_settle=time.monotonic()
@@ -74,9 +83,10 @@ def main():
             if len(history)>8:
                 history={k:v for k,v in history.items() if k==previous_ticker}
         except Exception as exc:
-            health.record('error',stage=stage,category=type(exc).__name__)
-            LOG.warning('GOLD FAIL-CLOSED (observation only): %s',type(exc).__name__)
+            health.record('error',stage=stage,category=error_category(exc))
+            LOG.warning('GOLD FAIL-CLOSED (observation only): %s',error_category(exc))
         finally:
+            health.record('provider',**GATE.diagnostics())
             health.submit()
         time.sleep(5)
 

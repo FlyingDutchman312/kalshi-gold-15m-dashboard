@@ -14,3 +14,5 @@ jobs:
 
       - run: docker build -f Dockerfile.gold -t gold-worker-ci .
       - run: docker run --rm --entrypoint python gold-worker-ci -c 'import gold_worker; import gold_runtime_health'
+
+      - run: docker run --rm --network none --entrypoint python gold-worker-ci -c 'import gold_worker; import gold_core; assert gold_core.CHECKPOINTS == (3,5,7,9,11); import os; os.environ.pop("SUPABASE_URL",None); os.environ.pop("SUPABASE_SECRET_KEY",None); assert not all(gold_core.store_config())'

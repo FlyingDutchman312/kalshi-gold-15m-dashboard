@@ -25,7 +25,7 @@ class Health:
             last_quote_at=None,last_prediction_request_at=None,last_settlement_cycle_at=None,
             discovery_errors=0,quote_reads=0,prediction_requests=0,settlement_checked=0,
             settlement_resolved=0,settlement_cycles=0,prediction_errors=0,settlement_errors=0,
-            last_error_stage=None,last_error_category=None)
+            last_error_stage=None,last_error_category=None,last_failure_at=None,last_failure_stage=None,last_failure_category=None,provider_rate_limited=0,provider_deferred=0,provider_cooldown_remaining_seconds=0)
         if self.enabled: Thread(target=self.publish,daemon=True,name="gold-health").start()
     def record(self, event, **kw):
         if not self.enabled:return
@@ -47,13 +47,16 @@ class Health:
                 d["settlement_checked"]+=kw["checked"]
                 d["settlement_resolved"]+=kw["resolved"]
                 d["last_settlement_cycle_at"]=utc_now()
-                if d["last_error_stage"]=="settlement":d.update(last_error_stage=None,last_error_category=None)
+                if not kw.get("partial",False) and d["last_error_stage"]=="settlement":d.update(last_error_stage=None,last_error_category=None)
+            elif event=="provider":
+                for k in ("rate_limited","deferred","cooldown_remaining_seconds"):
+                    d["provider_"+k]=kw[k]
             elif event=="error":
                 stage=kw["stage"]
                 if stage in ("discovery","prediction","settlement"):
                     d[stage+"_errors"]+=1
                     if stage=="discovery":d["discovery_state"]="provider_error"
-                d.update(last_error_stage=stage,last_error_category=kw["category"])
+                d.update(last_error_stage=stage,last_error_category=kw["category"],last_failure_at=utc_now(),last_failure_stage=stage,last_failure_category=kw["category"])
     def submit(self):
         if not self.enabled or time.monotonic()-self.last<60:return
         revision=os.getenv("RAILWAY_GIT_COMMIT_SHA","")
