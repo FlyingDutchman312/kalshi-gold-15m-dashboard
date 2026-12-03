@@ -1,5 +1,6 @@
 """Market-quote based Gold KXGOLD15M observation engine. NO order endpoints."""
 import os
+import math
 import time
 from datetime import datetime, timezone
 from urllib.parse import quote
@@ -50,7 +51,8 @@ class PublicReadGate:
                 delay=min(120, 10*2**min(4,self.strikes-1))
                 raw=response.headers.get("Retry-After","")
                 try:
-                    delay=max(delay,float(raw))
+                    retry_after=float(raw)
+                    if math.isfinite(retry_after): delay=max(delay,retry_after)
                 except (TypeError,ValueError):
                     try: delay=max(delay,(parsedate_to_datetime(raw)-datetime.now(timezone.utc)).total_seconds())
                     except (TypeError,ValueError,OverflowError): pass
