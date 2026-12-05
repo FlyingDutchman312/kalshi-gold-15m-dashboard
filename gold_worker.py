@@ -1,6 +1,7 @@
 """Separate 24/7 Gold OBSERVATION worker; zero trading capability."""
 from gold_runtime_health import Health
 from gold_provider_runtime import start_collection
+from rcc_health_collector import start_health_collection
 import logging
 import time
 from collections import deque
@@ -17,6 +18,10 @@ def main():
     if not all(config): raise RuntimeError('Supabase variables missing. Gold worker refused to start.')
     health=Health(config)
     start_collection(config)
+    try:
+        start_health_collection()
+    except Exception as exc:
+        LOG.warning('RCC_HEALTH_START_FAILED category=%s',type(exc).__name__)
     history={}
     attempted=set()
     previous_ticker=None
